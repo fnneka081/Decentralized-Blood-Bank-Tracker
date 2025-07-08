@@ -8,6 +8,9 @@
 (define-constant ERR_BADGE_NOT_FOUND (err u106))
 (define-constant ERR_ALREADY_OWNS_BADGE (err u107))
 
+(define-constant ERR_INVALID_URGENCY_LEVEL (err u108))
+(define-constant ERR_URGENCY_NOT_FOUND (err u109))
+
 (define-non-fungible-token donor-badge uint)
 
 (define-data-var next-badge-id uint u1)
@@ -243,6 +246,71 @@
   (let ((bank-info (unwrap! (map-get? blood-banks bank-id) ERR_BLOOD_BANK_NOT_FOUND)))
     (asserts! (is-eq tx-sender (get owner bank-info)) ERR_NOT_AUTHORIZED)
     (map-set blood-banks bank-id (merge bank-info {active: true}))
+    (ok true)
+  )
+)
+
+
+(define-map blood-urgency
+  {bank-id: uint, blood-type: (string-ascii 3)}
+  {
+    urgency-level: uint,
+    reason: (string-ascii 100),
+    set-at: uint,
+    expires-at: uint
+  }
+)
+
+(define-read-only (get-blood-urgency (bank-id uint) (blood-type (string-ascii 3)))
+  (map-get? blood-urgency {bank-id: bank-id, blood-type: blood-type})
+)
+
+(define-read-only (is-blood-urgent (bank-id uint) (blood-type (string-ascii 3)))
+  (match (map-get? blood-urgency {bank-id: bank-id, blood-type: blood-type})
+    urgency-info (and 
+      (> (get urgency-level urgency-info) u0)
+      (> (get expires-at urgency-info) stacks-block-height)
+    )
+    false
+  )
+)
+
+(define-read-only (get-most-urgent-blood-types)
+  (let (
+    (current-height stacks-block-height)
+  )
+    (ok "Query urgent blood types across all active banks")
+  )
+)
+
+(define-public (set-blood-urgency (bank-id uint) (blood-type (string-ascii 3)) (urgency-level uint) (reason (string-ascii 100)) (duration-blocks uint))
+  (let (
+    (bank-info (unwrap! (map-get? blood-banks bank-id) ERR_BLOOD_BANK_NOT_FOUND))
+    (expires-at (+ stacks-block-height duration-blocks))
+  )
+    (asserts! (is-eq tx-sender (get owner bank-info)) ERR_NOT_AUTHORIZED)
+    (asserts! (get active bank-info) ERR_BLOOD_BANK_NOT_FOUND)
+    (asserts! (and (>= urgency-level u1) (<= urgency-level u5)) ERR_INVALID_URGENCY_LEVEL)
+    (map-set blood-urgency
+      {bank-id: bank-id, blood-type: blood-type}
+      {
+        urgency-level: urgency-level,
+        reason: reason,
+        set-at: stacks-block-height,
+        expires-at: expires-at
+      }
+    )
+    (ok true)
+  )
+)
+
+(define-public (remove-blood-urgency (bank-id uint) (blood-type (string-ascii 3)))
+  (let (
+    (bank-info (unwrap! (map-get? blood-banks bank-id) ERR_BLOOD_BANK_NOT_FOUND))
+  )
+    (asserts! (is-eq tx-sender (get owner bank-info)) ERR_NOT_AUTHORIZED)
+    (asserts! (is-some (map-get? blood-urgency {bank-id: bank-id, blood-type: blood-type})) ERR_URGENCY_NOT_FOUND)
+    (map-delete blood-urgency {bank-id: bank-id, blood-type: blood-type})
     (ok true)
   )
 )
