@@ -16,6 +16,13 @@
 (define-data-var next-badge-id uint u1)
 (define-data-var next-blood-bank-id uint u1)
 
+(define-constant ERR_REQUEST_NOT_FOUND (err u110))
+(define-constant ERR_REQUEST_EXPIRED (err u111))
+(define-constant ERR_REQUEST_ALREADY_FULFILLED (err u112))
+(define-constant ERR_INVALID_EXPIRATION (err u113))
+
+(define-data-var next-request-id uint u1)
+
 (define-map blood-banks
   uint
   {
@@ -311,6 +318,93 @@
     (asserts! (is-eq tx-sender (get owner bank-info)) ERR_NOT_AUTHORIZED)
     (asserts! (is-some (map-get? blood-urgency {bank-id: bank-id, blood-type: blood-type})) ERR_URGENCY_NOT_FOUND)
     (map-delete blood-urgency {bank-id: bank-id, blood-type: blood-type})
+    (ok true)
+  )
+)
+
+(define-map emergency-requests
+  uint
+  {
+    requesting-bank: uint,
+    blood-type: (string-ascii 3),
+    units-needed: uint,
+    urgency-level: uint,
+    reason: (string-ascii 150),
+    expires-at: uint,
+    created-at: uint,
+    fulfilled: bool,
+    fulfilled-by: (optional uint),
+    fulfilled-at: (optional uint)
+  }
+)
+
+(define-map request-responses
+  {request-id: uint, responding-bank: uint}
+  {
+    units-offered: uint,
+    response-time: uint,
+    accepted: bool
+  }
+)
+
+(define-read-only (get-emergency-request (request-id uint))
+  (map-get? emergency-requests request-id)
+)
+
+(define-read-only (get-request-response (request-id uint) (responding-bank uint))
+  (map-get? request-responses {request-id: request-id, responding-bank: responding-bank})
+)
+
+(define-read-only (is-request-active (request-id uint))
+  (match (map-get? emergency-requests request-id)
+    request-info (and 
+      (not (get fulfilled request-info))
+      (> (get expires-at request-info) stacks-block-height)
+    )
+    false
+  )
+)
+
+(define-public (create-emergency-request (blood-type (string-ascii 3)) (units-needed uint) (urgency-level uint) (reason (string-ascii 150)) (duration-blocks uint))
+  (let (
+    (request-id (var-get next-request-id))
+    (bank-info (unwrap! (map-get? blood-banks request-id) ERR_BLOOD_BANK_NOT_FOUND))
+    (expires-at (+ stacks-block-height duration-blocks))
+  )
+    (asserts! (> duration-blocks u0) ERR_INVALID_EXPIRATION)
+    (asserts! (and (>= urgency-level u1) (<= urgency-level u5)) ERR_INVALID_URGENCY_LEVEL)
+    (map-set emergency-requests request-id {
+      requesting-bank: request-id,
+      blood-type: blood-type,
+      units-needed: units-needed,
+      urgency-level: urgency-level,
+      reason: reason,
+      expires-at: expires-at,
+      created-at: stacks-block-height,
+      fulfilled: false,
+      fulfilled-by: none,
+      fulfilled-at: none
+    })
+    (var-set next-request-id (+ request-id u1))
+    (ok request-id)
+  )
+)
+
+(define-public (respond-to-emergency (request-id uint) (units-offered uint))
+  (let (
+    (request-info (unwrap! (map-get? emergency-requests request-id) ERR_REQUEST_NOT_FOUND))
+    (bank-info (unwrap! (map-get? blood-banks request-id) ERR_BLOOD_BANK_NOT_FOUND))
+  )
+    (asserts! (is-request-active request-id) ERR_REQUEST_EXPIRED)
+    (asserts! (is-eq tx-sender (get owner bank-info)) ERR_NOT_AUTHORIZED)
+    (map-set request-responses 
+      {request-id: request-id, responding-bank: request-id}
+      {
+        units-offered: units-offered,
+        response-time: stacks-block-height,
+        accepted: false
+      }
+    )
     (ok true)
   )
 )
