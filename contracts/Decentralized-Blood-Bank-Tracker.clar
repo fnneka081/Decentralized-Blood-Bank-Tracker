@@ -8,6 +8,14 @@
 (define-constant ERR_BADGE_NOT_FOUND (err u106))
 (define-constant ERR_ALREADY_OWNS_BADGE (err u107))
 
+(define-constant WHOLE_BLOOD_SHELF_LIFE u6048)
+(define-constant PLATELET_SHELF_LIFE u720)
+(define-constant PLASMA_SHELF_LIFE u17280)
+(define-constant ERR_BATCH_NOT_FOUND (err u114))
+(define-constant ERR_EXPIRED_BLOOD (err u115))
+
+(define-data-var next-batch-id uint u1)
+
 (define-constant ERR_INVALID_URGENCY_LEVEL (err u108))
 (define-constant ERR_URGENCY_NOT_FOUND (err u109))
 
@@ -406,5 +414,118 @@
       }
     )
     (ok true)
+  )
+)
+
+
+(define-map blood-batches
+  uint
+  {
+    bank-id: uint,
+    blood-type: (string-ascii 3),
+    component-type: (string-ascii 10),
+    units: uint,
+    donated-at: uint,
+    expires-at: uint,
+    expired: bool
+  }
+)
+
+(define-map bank-batches
+  {bank-id: uint, blood-type: (string-ascii 3)}
+  (list 50 uint)
+)
+
+(define-read-only (get-blood-batch (batch-id uint))
+  (map-get? blood-batches batch-id)
+)
+
+(define-read-only (get-fresh-inventory (bank-id uint) (blood-type (string-ascii 3)))
+  (let ((current-height stacks-block-height))
+    (fold check-fresh-batch
+      (default-to (list) (map-get? bank-batches {bank-id: bank-id, blood-type: blood-type}))
+      {total-units: u0, current-height: current-height}
+    )
+  )
+)
+
+(define-read-only (is-batch-expired (batch-id uint))
+  (match (map-get? blood-batches batch-id)
+    batch-info (or 
+      (get expired batch-info)
+      (>= stacks-block-height (get expires-at batch-info))
+    )
+    true
+  )
+)
+
+(define-public (create-blood-batch (bank-id uint) (blood-type (string-ascii 3)) (component-type (string-ascii 10)) (units uint))
+  (let (
+    (batch-id (var-get next-batch-id))
+    (shelf-life (get-shelf-life component-type))
+    (expires-at (+ stacks-block-height shelf-life))
+    (existing-batches (default-to (list) (map-get? bank-batches {bank-id: bank-id, blood-type: blood-type})))
+  )
+    (map-set blood-batches batch-id {
+      bank-id: bank-id,
+      blood-type: blood-type,
+      component-type: component-type,
+      units: units,
+      donated-at: stacks-block-height,
+      expires-at: expires-at,
+      expired: false
+    })
+    (map-set bank-batches 
+      {bank-id: bank-id, blood-type: blood-type}
+      (unwrap! (as-max-len? (append existing-batches batch-id) u50) (err u500))
+    )
+    (var-set next-batch-id (+ batch-id u1))
+    (ok batch-id)
+  )
+)
+
+(define-public (mark-expired-batches (bank-id uint) (blood-type (string-ascii 3)))
+  (let ((current-height stacks-block-height))
+    (ok (fold mark-batch-if-expired
+      (default-to (list) (map-get? bank-batches {bank-id: bank-id, blood-type: blood-type}))
+      u0
+    ))
+  )
+)
+
+
+(define-private (get-shelf-life (component-type (string-ascii 10)))
+  (if (is-eq component-type "whole")
+    WHOLE_BLOOD_SHELF_LIFE
+    (if (is-eq component-type "platelets")
+      PLATELET_SHELF_LIFE
+      PLASMA_SHELF_LIFE
+    )
+  )
+)
+
+(define-private (check-fresh-batch (batch-id uint) (acc {total-units: uint, current-height: uint}))
+  (match (map-get? blood-batches batch-id)
+    batch-info (if (and 
+      (not (get expired batch-info))
+      (< (get current-height acc) (get expires-at batch-info))
+    )
+      {total-units: (+ (get total-units acc) (get units batch-info)), current-height: (get current-height acc)}
+      acc
+    )
+    acc
+  )
+)
+
+(define-private (mark-batch-if-expired (batch-id uint) (acc uint))
+  (match (map-get? blood-batches batch-id)
+    batch-info (if (>= stacks-block-height (get expires-at batch-info))
+      (begin 
+        (map-set blood-batches batch-id (merge batch-info {expired: true}))
+        (+ acc u1)
+      )
+      acc
+    )
+    acc
   )
 )
