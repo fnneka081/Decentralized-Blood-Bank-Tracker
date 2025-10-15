@@ -529,3 +529,73 @@
     acc
   )
 )
+
+
+(define-map blood-compatibility
+  (string-ascii 3)
+  (list 8 (string-ascii 3))
+)
+
+(define-constant EMPTY_STRING_LIST (list))
+
+(define-read-only (get-compatible-blood-types (blood-type (string-ascii 3)))
+  (default-to EMPTY_STRING_LIST (map-get? blood-compatibility blood-type))
+)
+
+(define-read-only (is-blood-type-compatible (needed (string-ascii 3)) (available (string-ascii 3)))
+  (or
+    (is-eq needed available)
+    (is-some (index-of? (get-compatible-blood-types needed) available))
+  )
+)
+
+(define-read-only (get-compatible-inventory (bank-id uint) (needed-blood-type (string-ascii 3)))
+  (let (
+    (compatible-types (get-compatible-blood-types needed-blood-type))
+    (exact-match (map-get? blood-inventory {bank-id: bank-id, blood-type: needed-blood-type}))
+  )
+    {
+      exact-match: exact-match,
+      compatible-available: (check-compatible-types bank-id compatible-types)
+    }
+  )
+)
+
+(define-private (check-compatible-types (bank-id uint) (blood-types (list 8 (string-ascii 3))))
+  (fold accumulate-compatible-inventory blood-types {bank-id: bank-id, results: (list)})
+)
+
+(define-private (accumulate-compatible-inventory (blood-type (string-ascii 3)) (acc {bank-id: uint, results: (list 10 {blood-type: (string-ascii 3), units: uint})}))
+  (let (
+    (inventory-data (map-get? blood-inventory {bank-id: (get bank-id acc), blood-type: blood-type}))
+    (current-results (get results acc))
+  )
+    (match inventory-data
+      found-inventory {
+        bank-id: (get bank-id acc),
+        results: (unwrap! 
+          (as-max-len? 
+            (append current-results {blood-type: blood-type, units: (get units found-inventory)}) 
+            u10
+          ) 
+          acc
+        )
+      }
+      acc
+    )
+  )
+)
+
+(define-public (initialize-blood-compatibility)
+  (begin
+    (map-set blood-compatibility "A+" (list "A+" "A-" "O+" "O-"))
+    (map-set blood-compatibility "A-" (list "A-" "O-"))
+    (map-set blood-compatibility "B+" (list "B+" "B-" "O+" "O-"))
+    (map-set blood-compatibility "B-" (list "B-" "O-"))
+    (map-set blood-compatibility "AB+" (list "AB+" "AB-" "A+" "A-" "B+" "B-" "O+" "O-"))
+    (map-set blood-compatibility "AB-" (list "AB-" "A-" "B-" "O-"))
+    (map-set blood-compatibility "O+" (list "O+" "O-"))
+    (map-set blood-compatibility "O-" (list "O-"))
+    (ok true)
+  )
+)
