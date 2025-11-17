@@ -19,6 +19,13 @@
 (define-constant ERR_INVALID_URGENCY_LEVEL (err u108))
 (define-constant ERR_URGENCY_NOT_FOUND (err u109))
 
+(define-constant REPUTATION_PER_DONATION u10)
+(define-constant REFERRAL_BONUS u50)
+(define-constant CONSISTENCY_BONUS_THRESHOLD u144)
+(define-constant CONSISTENCY_BONUS u25)
+(define-constant ERR_ALREADY_REFERRED (err u116))
+(define-constant ERR_CANNOT_SELF_REFER (err u117))
+
 (define-non-fungible-token donor-badge uint)
 
 (define-data-var next-badge-id uint u1)
@@ -597,5 +604,102 @@
     (map-set blood-compatibility "O+" (list "O+" "O-"))
     (map-set blood-compatibility "O-" (list "O-"))
     (ok true)
+  )
+)
+
+
+(define-map donor-reputation
+  principal
+  {
+    reputation-score: uint,
+    referrals-made: uint,
+    referred-by: (optional principal),
+    last-reputation-update: uint
+  }
+)
+
+(define-map referral-chain
+  principal
+  (list 20 principal)
+)
+
+(define-read-only (get-donor-reputation (donor principal))
+  (default-to 
+    {reputation-score: u0, referrals-made: u0, referred-by: none, last-reputation-update: u0}
+    (map-get? donor-reputation donor)
+  )
+)
+
+(define-read-only (get-referral-chain (referrer principal))
+  (default-to (list) (map-get? referral-chain referrer))
+)
+
+(define-read-only (calculate-current-reputation (donor principal))
+  (let (
+    (donor-info (unwrap! (map-get? donors donor) (ok u0)))
+    (rep-info (get-donor-reputation donor))
+    (base-rep (* (get total-donations donor-info) REPUTATION_PER_DONATION))
+    (referral-bonus (* (get referrals-made rep-info) REFERRAL_BONUS))
+  )
+    (ok (+ (+ base-rep referral-bonus) (get reputation-score rep-info)))
+  )
+)
+
+(define-public (register-donor-with-referral 
+  (name (string-ascii 50)) 
+  (blood-type (string-ascii 3)) 
+  (referrer (optional principal)))
+  (begin
+    (asserts! (not (is-eq (some tx-sender) referrer)) ERR_CANNOT_SELF_REFER)
+    (match referrer
+      ref-principal 
+        (begin
+          (asserts! (is-some (map-get? donors ref-principal)) ERR_DONOR_NOT_FOUND)
+          (let ((ref-rep (get-donor-reputation ref-principal)))
+            (map-set donor-reputation ref-principal 
+              (merge ref-rep {referrals-made: (+ (get referrals-made ref-rep) u1)})
+            )
+            (let ((existing-chain (get-referral-chain ref-principal)))
+              (map-set referral-chain ref-principal
+                (unwrap! (as-max-len? (append existing-chain tx-sender) u20) (err u500))
+              )
+            )
+          )
+        )
+      true
+    )
+    (map-set donors tx-sender {
+      name: name,
+      blood-type: blood-type,
+      total-donations: u0,
+      last-donation: u0,
+      registered: true
+    })
+    (map-set donor-donation-count tx-sender u0)
+    (map-set donor-reputation tx-sender {
+      reputation-score: u0,
+      referrals-made: u0,
+      referred-by: referrer,
+      last-reputation-update: stacks-block-height
+    })
+    (ok true)
+  )
+)
+
+(define-public (update-reputation-on-donation (donor principal))
+  (let (
+    (donor-info (unwrap! (map-get? donors donor) ERR_DONOR_NOT_FOUND))
+    (rep-info (get-donor-reputation donor))
+    (blocks-since-last (- stacks-block-height (get last-donation donor-info)))
+    (consistency-bonus (if (< blocks-since-last CONSISTENCY_BONUS_THRESHOLD) CONSISTENCY_BONUS u0))
+    (new-score (+ (+ (get reputation-score rep-info) REPUTATION_PER_DONATION) consistency-bonus))
+  )
+    (map-set donor-reputation donor
+      (merge rep-info {
+        reputation-score: new-score,
+        last-reputation-update: stacks-block-height
+      })
+    )
+    (ok new-score)
   )
 )
